@@ -28,16 +28,20 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y linux-headers-$(uname -r) qemu-system-x86 busybox-static alsa-utils python3-pip
+          # The runner's own (cloud) kernel is built without ALSA, so the VM boots the stock generic kernel.
+          sudo apt-get install -y linux-image-generic linux-headers-generic qemu-system-x86 busybox-static alsa-utils python3-pip
+          KVER=$(ls /lib/modules | grep -- '-generic$' | sort -V | tail -1)
+          sudo apt-get install -y linux-modules-extra-$KVER || true
+          echo "KVER=$KVER" >> $GITHUB_ENV
           sudo pip3 install --break-system-packages virtme-ng
           sudo chmod 666 /dev/kvm || true
       - name: Build module and SDK tools
         run: |
-          make -C kernel
+          make -C kernel KDIR=/lib/modules/$KVER/build
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel --target vban_send vban_recv
       - name: Test in a VM
-        run: sudo vng -r /boot/vmlinuz-$(uname -r) --memory 2G --cpus 2 --exec "sh $PWD/kernel/vm-test.sh" < /dev/null | tee vm.log; grep -q "PLAYBACK.*peak 8192" vm.log && grep -q "^CAPTURE .*peak 8192" vm.log && grep -q VMTEST_DONE vm.log
+        run: sudo vng -r /boot/vmlinuz-$KVER --memory 2G --cpus 2 --exec "sh $PWD/kernel/vm-test.sh" < /dev/null | tee vm.log; grep -q "PLAYBACK.*peak 8192" vm.log && grep -q "^CAPTURE .*peak 8192" vm.log && grep -q VMTEST_DONE vm.log
 
   pipewire:
     runs-on: ubuntu-latest
