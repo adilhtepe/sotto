@@ -1,0 +1,55 @@
+name: ci
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  kernel-module:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Kernel headers
+        run: sudo apt-get update && sudo apt-get install -y linux-headers-$(uname -r)
+      - name: Build snd-vban (W=1)
+        run: make -C kernel W=1 2>&1 | tee build.log && ! grep -E "snd_vban|vban_" build.log | grep -i "warning"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snd-vban-${{ runner.os }}
+          path: kernel/snd-vban.ko
+
+  kernel-vm-test:
+    # Loads the module only inside a throwaway QEMU VM (virtme-ng), never on the runner itself.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y linux-headers-$(uname -r) qemu-system-x86 busybox-static alsa-utils python3-pip
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm || true
+      - name: Build module and SDK tools
+        run: |
+          make -C kernel
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel --target vban_send vban_recv
+      - name: Test in a VM
+        run: sudo vng -r /boot/vmlinuz-$(uname -r) --memory 2G --cpus 2 --exec "sh $PWD/kernel/vm-test.sh" < /dev/null | tee vm.log; grep -q "PLAYBACK.*peak 8192" vm.log && grep -q "^CAPTURE .*peak 8192" vm.log && grep -q VMTEST_DONE vm.log
+
+  pipewire:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - name: Packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential cmake pkg-config \
+            libpipewire-0.3-dev pipewire pipewire-bin wireplumber python3 dbus
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build sotto-pw and test it against a real PipeWire daemon
+        run: SRC=$GITHUB_WORKSPACE sh pipewire/container-test.sh | tee pw.log; grep -q "PASS Sotto out" pw.log && grep -q "PASS Sotto in" pw.log
