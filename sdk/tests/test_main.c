@@ -695,6 +695,43 @@ static void test_jitter_resample(void)
 
 /* =================================================== mixer */
 
+/* One uninterrupted stream for more than 2^32 frames (24.8 h at 48 kHz): ring
+ * positions wrap, and audio must keep playing. Without moving the anchor
+ * forward, every frame was judged missing after 2^31 frames (12.4 h) and the
+ * receiver played silence until it was restarted. */
+static void test_jitter_long_run(void)
+{
+    static int16_t ring[2048];
+    static uint8_t pcm[VBAN_SAMPLES_MAX * 2];
+    vban_jb_t jb;
+    vban_jb_config_t cfg;
+    vban_packet_t p;
+    vban_jb_stats_t st;
+    uint8_t b[VBAN_PACKET_MAX_SIZE];
+    float out[VBAN_SAMPLES_MAX];
+    uint32_t counter = 0, i, silent = 0;
+    const uint32_t total = (1u << 24) + (1u << 12);    /* packets of 256 frames */
+    size_t len = mk_audio(b, 0, VBAN_SAMPLES_MAX, 1, &counter, 48000);
+    vban_parse(b, len, &p, 0);
+    for (i = 0; i < VBAN_SAMPLES_MAX; ++i) pcm[2 * i + 1] = 0x20;   /* constant 0.25 */
+    p.data = pcm;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.channels = 1; cfg.storage = VBAN_JB_S16; cfg.drift = VBAN_JB_DRIFT_NONE; cfg.target_frames = 512;
+    CHECK_EQ(vban_jb_init(&jb, &cfg, ring, 2048), VBAN_OK);
+    for (i = 0; i < total && !silent; ++i) {
+        p.nu_frame = 0xFFFFFF00u + i;                   /* the frame counter wraps too */
+        vban_jb_push(&jb, &p);
+        if (i < 2) continue;
+        vban_jb_pull_f32(&jb, out, VBAN_SAMPLES_MAX);
+        if (out[0] != 0.25f || out[VBAN_SAMPLES_MAX - 1] != 0.25f) silent++;
+    }
+    vban_jb_get_stats(&jb, &st);
+    CHECK_EQ(silent, 0);
+    CHECK_EQ(st.packets, total);
+    CHECK_EQ(st.concealed_frames, 0);
+    CHECK_EQ(st.late + st.lost + st.resets + st.underruns + st.skips, 0);
+}
+
 static void test_mixer(void)
 {
     static uint32_t mem[256];
@@ -1254,6 +1291,7 @@ int main(void)
     RUN(test_jitter_basic);
     RUN(test_jitter_remap_s16_adaptive);
     RUN(test_jitter_resample);
+    RUN(test_jitter_long_run);
     RUN(test_mixer);
     RUN(test_tx_rx_pipeline);
     RUN(test_redundancy_repairs_burst);

@@ -23,6 +23,8 @@
 #define DRIFT_LIMIT    0.005f  /* max +-0.5 % speed correction */
 #define STABLE_SECONDS 4u      /* adaptive shrink window */
 #define TAG_MASK       (VBAN_JB_TAGS - 1u)
+#define ANCHOR_SLIDE   (1u << 20)  /* packets after which the anchor moves forward: at 256 samples
+                                    * 2^28 frames, far below the 2^31 a signed difference can hold */
 
 #if (VBAN_JB_TAGS & (VBAN_JB_TAGS - 1)) || VBAN_JB_TAGS < 16
 #error "VBAN_JB_TAGS must be a power of two >= 16"
@@ -151,21 +153,39 @@ static void get_anchor(vban_jb_anchor_t *a, const vban_jb_anchor_sh_t *s)
     a->valid = vban_load_acq(&s->valid);
 }
 
+/* Publish jb->cur, with `prev` as the anchor before it. */
+static void publish_anchor(vban_jb_t *jb, const vban_jb_anchor_t *prev)
+{
+    uint32_t s = vban_load_rlx(&jb->aseq);   /* only the producer writes it: even here */
+    vban_store_rel(&jb->aseq, s + 1u);       /* odd: update in progress */
+    put_anchor(&jb->sh_prev, prev);
+    put_anchor(&jb->sh_cur, &jb->cur);
+    vban_store_rel(&jb->aseq, s + 2u);
+}
+
 /* Publish a new anchor so that frame `f` lands at `pos` (keeps the previous
  * one so audio already buffered under it stays playable). */
 static void set_anchor(vban_jb_t *jb, uint32_t pos, uint32_t f, uint32_t nbs)
 {
     vban_jb_anchor_t prev = jb->cur;
-    uint32_t s = jb->epoch_val * 2u;
     jb->cur.pos = pos;
     jb->cur.frame = f;
     jb->cur.nbs = nbs;
     jb->cur.epoch = ++jb->epoch_val;
     jb->cur.valid = 1;
-    vban_store_rel(&jb->aseq, s + 1u);       /* odd: update in progress */
-    put_anchor(&jb->sh_prev, &prev);
-    put_anchor(&jb->sh_cur, &jb->cur);
-    vban_store_rel(&jb->aseq, s + 2u);
+    publish_anchor(jb, &prev);
+}
+
+/* Move the anchor `k` packets forward on the same timeline (same epoch, so the
+ * tags stay valid and every packet keeps its position). A stream that never
+ * restarts would otherwise get more than 2^31 frames away from its anchor
+ * (12.4 h at 48 kHz); the signed comparisons then call every frame missing. */
+static void slide_anchor(vban_jb_t *jb, uint32_t k)
+{
+    vban_jb_anchor_t prev = jb->cur;
+    jb->cur.pos += k * jb->cur.nbs;
+    jb->cur.frame += k;
+    publish_anchor(jb, &prev);
 }
 
 int vban_jb_push(vban_jb_t *jb, const vban_packet_t *p)
@@ -241,6 +261,8 @@ int vban_jb_push(vban_jb_t *jb, const vban_packet_t *p)
         jb->w_own = end;
         vban_store_rel(&jb->w, end);
     }
+    /* this packet is inside the window, so nothing unplayed is older than VBAN_JB_TAGS packets */
+    if ((uint32_t)d >= ANCHOR_SLIDE) slide_anchor(jb, (uint32_t)d - VBAN_JB_TAGS);
     return VBAN_OK;
 }
 

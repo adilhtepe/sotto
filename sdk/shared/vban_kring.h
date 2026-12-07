@@ -57,6 +57,7 @@ static inline u16 get_unaligned_le16(const void *p)
 #define KRING_MASK        (KRING_FRAMES - 1u)
 #define KRING_SLOTS       512u       /* packet tags, power of two */
 #define KRING_SLOT_MASK   (KRING_SLOTS - 1u)
+#define KRING_SLIDE       (1u << 20) /* packets after which the anchor moves forward */
 #define KRING_MAX_CH      8
 #define KRING_FADE_FRAMES 64
 #define KRING_DECAY_Q15   31130      /* 0.95 per frame */
@@ -184,6 +185,16 @@ static inline void kring_place(struct vban_kring *k, const vban_packet_t *p)
 		k->repaired++;
 	if ((s32)(end - k->wmax) > 0)
 		k->wmax = end;
+	if ((u32)d >= KRING_SLIDE) {
+		/* Same timeline, newer anchor: a stream that never restarts would
+		 * otherwise get more than 2^31 frames away from it (12.4 h at
+		 * 48 kHz) and every frame would look missing. This packet is inside
+		 * the window, so nothing unplayed is older than KRING_SLOTS packets. */
+		u32 fwd = (u32)d - KRING_SLOTS;
+
+		k->base_f += fwd;
+		k->base_pos += fwd * k->nbs;
+	}
 }
 
 static inline void kring_conceal_frame(struct vban_kring *k, __le16 *o)
