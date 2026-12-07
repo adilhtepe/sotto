@@ -1,0 +1,490 @@
+#!/bin/sh /etc/rc.common
+
+. /lib/functions/network.sh
+
+USE_PROCD=1
+EXTRA_COMMANDS="scan prune setvol cert"
+EXTRA_HELP="	scan	Scan the LAN for VBAN devices (PING0)
+	prune	Delete routes whose endpoints no longer exist
+	setvol	<main|route-id|endpoint-id> <0-200> <0|1>  Set volume percent and mute, applied instantly
+	cert	<command ...>  Secure VBAN certificate authority (see vbanhub cert)"
+START=60
+STOP=10
+
+CONF=/var/etc/vbanhub.conf
+PKI=/etc/vbanhub/pki
+# LuCI writes uploaded files here (.req .crt .key), mode 0600, in a root-only directory: never in
+# the shared /tmp, where another local service could pre-create the file and read a CA key.
+UPLOAD_DIR=/etc/vbanhub/upload
+UPLOAD=$UPLOAD_DIR/upload
+
+# Volume of an endpoint (input or output) in percent: 0 when muted.
+ep_gain() {
+	local g m
+	config_get g "$1" gain 100
+	config_get_bool m "$1" mute 0
+	case "$g" in *[!0-9]*|'') g=100 ;; esac
+	[ "$g" -gt 200 ] && g=200
+	[ "$m" = 1 ] && g=0
+	echo "$g"
+}
+
+gen_route() {
+	local from to sip sstream dip dport dstream en gain mute scert dcert
+	config_get_bool en "$1" enabled 1
+	[ "$en" = 1 ] || return 0
+	config_get from "$1" from
+	config_get to "$1" to
+	[ -n "$from" ] && [ -n "$to" ] || return 0
+	# No wildcard source IP: a route is always bound to a transmitter IP.
+	config_get sip "$from" ip
+	config_get sstream "$from" stream
+	config_get dip "$to" ip
+	config_get dport "$to" port 6980
+	config_get dstream "$to" stream
+	# Secure VBAN: an endpoint with a certificate name is matched by that certificate (the
+	# device's encrypted session), not by IP; its IP is then optional.
+	config_get scert "$from" cert
+	config_get dcert "$to" cert
+	[ -n "$scert" ] && sip='*'
+	[ -n "$dcert" ] && { dip='*'; dport=0; }
+	[ -n "$sip" ] && [ -n "$dip" ] || return 0
+	case "$scert$dcert" in
+		*[\	]*|*"
+"*) logger -t vbanhub "route $1 skipped: certificate name has tab/newline"; return 0 ;;
+	esac
+	if [ ${#scert} -gt 32 ] || [ ${#dcert} -gt 32 ]; then
+		logger -t vbanhub "route $1 skipped: certificate name longer than 32"; return 0
+	fi
+	# The TAB-separated daemon config allows spaces in stream names. A stream name is OPTIONAL:
+	#   input  empty -> '*'  = accept any stream from this IP
+	#   output empty -> '*'  = forward the name the input sent, unchanged
+	# User-typed names must not contain tabs/newlines, be '*', or exceed 16 bytes.
+	case "$sip$dip$dport" in
+		*[[:space:]]*) logger -t vbanhub "route $1 skipped: bad address"; return 0 ;;
+	esac
+	if { [ "$sip" = '*' ] && [ -z "$scert" ]; } || { [ "$dip" = '*' ] && [ -z "$dcert" ]; }; then
+		logger -t vbanhub "route $1 skipped: bad address"; return 0
+	fi
+	local tab="$(printf '\t')" nl="
+"
+	case "$sstream$dstream" in
+		*"$tab"*|*"$nl"*) logger -t vbanhub "route $1 skipped: stream name has tab/newline"; return 0 ;;
+	esac
+	if [ "$sstream" = '*' ] || [ "$dstream" = '*' ] || [ ${#sstream} -gt 16 ] || [ ${#dstream} -gt 16 ]; then
+		logger -t vbanhub "route $1 skipped: stream name invalid (max 16 chars, not '*')"; return 0
+	fi
+	[ -n "$sstream" ] || sstream='*'
+	[ -n "$dstream" ] || dstream='*'
+	# Volume: percent (0-200, 100 = unchanged); mute sends silence without losing the level.
+	config_get gain "$1" gain 100
+	config_get_bool mute "$1" mute 0
+	case "$gain" in *[!0-9]*|'') gain=100 ;; esac
+	[ "$gain" -gt 200 ] && gain=200
+	[ "$mute" = 1 ] && gain=0
+	# effective volume = route x input x output (percent); the daemon accepts up to 400
+	gain=$((gain * $(ep_gain "$from") * $(ep_gain "$to") / 10000))
+	[ "$gain" -gt 400 ] && gain=400
+	printf 'route\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sip" "$sstream" "$dip" "$dport" "$dstream" "$gain" \
+		"$scert" "$dcert" >> $CONF
+}
+
+# A receiver with 'option mix 1' gets ONE stream that is the sum of every transmitter routed to
+# it (daemon: vbanhub_mix.c; 48 kHz stereo s16), named by its 'stream' option (default 'Mix').
+gen_mix() {
+	local en role mix ip port stream cert tab nl
+	config_get role "$1" role
+	config_get_bool mix "$1" mix 0
+	config_get cert "$1" cert
+	[ "$role" = rx ] && [ "$mix" = 1 ] && [ -z "$cert" ] || return 0
+	config_get ip "$1" ip
+	config_get port "$1" port 6980
+	config_get stream "$1" stream
+	tab="$(printf '\t')"; nl="
+"
+	[ -n "$stream" ] || stream=Mix
+	case "$ip$port$stream" in *"$tab"*|*"$nl"*) logger -t vbanhub "mix $1 skipped: bad value"; return 0 ;; esac
+	if [ -z "$ip" ] || [ "$stream" = '*' ] || [ ${#stream} -gt 16 ]; then
+		logger -t vbanhub "mix $1 skipped: bad address or stream name"; return 0
+	fi
+	printf 'mixdst\t%s\t%s\t%s\n' "$ip" "$port" "$stream" >> $CONF
+}
+
+gen_conf() {
+	mkdir -p /var/etc
+	local mgain mmute
+	echo "# generated from /etc/config/vbanhub" > $CONF
+	config_get mgain main gain 100
+	config_get_bool mmute main mute 0
+	case "$mgain" in *[!0-9]*|'') mgain=100 ;; esac
+	[ "$mgain" -gt 200 ] && mgain=200
+	[ "$mmute" = 1 ] && mgain=0
+	printf 'master\t%s\n' "$mgain" >> $CONF
+	config_foreach gen_mix endpoint
+	config_foreach gen_route route
+}
+
+# Announce the hub via umdns (_vban._udp). Written to flash only when changed.
+gen_mdns() {
+	local want="$1" port="$2" f=/etc/umdns/vbanhub.json new
+	[ -d /etc/umdns ] || return 0
+	if [ "$want" = 1 ]; then
+		new="{\"vbanhub\":{\"service\":\"_vban._udp.local\",\"port\":$port,\"txt\":[\"hub=1\",\"role=receiver,transmitter\"]}}"
+		[ "$(cat $f 2>/dev/null)" = "$new" ] || echo "$new" > $f
+	else
+		[ -f $f ] && rm -f $f || return 0
+	fi
+	ubus -t 1 call umdns reload 2>/dev/null
+	return 0
+}
+
+scan() {
+	pidof vbanhub >/dev/null || { echo "vbanhub is not running (enable it in LuCI and apply)" >&2; return 1; }
+	procd_send_signal vbanhub '*' USR1
+}
+
+# ---- firewall: open UDP <port> for the zones of the selected networks (never WAN / masq zones) ----
+# Zones whose input policy already ACCEPTs (default lan) need no rule. Rules are named vbanhub_<zone>
+# and only touched when they differ from what is wanted, so a normal restart does not reload fw4.
+zone_of_net() {
+	local net="$1" i=0 nets
+	while uci -q get "firewall.@zone[$i]" >/dev/null; do
+		nets="$(uci -q get "firewall.@zone[$i].network")"
+		case " $nets " in *" $net "*) echo "$i"; return 0 ;; esac
+		i=$((i + 1))
+	done
+	return 1
+}
+
+fw_collect() {   # config_list_foreach callback: append to FW_WANT
+	local net="$1" z name input masq
+	z="$(zone_of_net "$net")" || return 0
+	name="$(uci -q get "firewall.@zone[$z].name")"
+	input="$(uci -q get "firewall.@zone[$z].input")"
+	masq="$(uci -q get "firewall.@zone[$z].masq")"
+	[ -n "$name" ] || return 0
+	if [ "$name" = wan ] || [ "$masq" = 1 ]; then return 0; fi
+	[ "$input" = ACCEPT ] && return 0
+	case " $FW_WANT_ZONES " in *" $name "*) return 0 ;; esac
+	FW_WANT_ZONES="$FW_WANT_ZONES $name"
+	FW_WANT="$FW_WANT
+vbanhub_$name $name $FW_PORT"
+}
+
+fw_rule_secs() {
+	uci -q show firewall | sed -n 's/^firewall\.\(vbanhub_[A-Za-z0-9_]*\)=rule$/\1/p'
+}
+
+fw_sync() {   # $1 = port to open, or empty to remove all vbanhub rules
+	local have sec zone port
+	FW_PORT="$1"; FW_WANT=""; FW_WANT_ZONES=""
+	[ -n "$FW_PORT" ] && config_list_foreach main network fw_collect
+	# Internet (opt-in, secure VBAN only): open the port in the zone of the internet network.
+	# The daemon accepts nothing but authenticated, encrypted packets there (-W).
+	if [ -n "$FW_PORT" ] && [ -n "$INTERNET_ZONE" ]; then
+		FW_WANT="$FW_WANT
+vbanhub_internet $INTERNET_ZONE $FW_PORT"
+	fi
+	have="$(for sec in $(fw_rule_secs); do
+		echo "$sec $(uci -q get firewall.$sec.src) $(uci -q get firewall.$sec.dest_port)"; done | sort)"
+	[ "$have" = "$(echo "$FW_WANT" | sed '/^$/d' | sort)" ] && return 0
+
+	for sec in $(fw_rule_secs); do uci -q delete firewall.$sec; done
+	echo "$FW_WANT" | sed '/^$/d' | while read -r sec zone port; do
+		uci set firewall.$sec=rule
+		uci set firewall.$sec.name="Allow-VBANHub-$zone"
+		uci set firewall.$sec.src="$zone"
+		uci set firewall.$sec.proto=udp
+		uci set firewall.$sec.dest_port="$port"
+		uci set firewall.$sec.family=ipv4
+		uci set firewall.$sec.target=ACCEPT
+	done
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1
+	logger -t vbanhub "firewall rules updated"
+}
+
+# Map a logical network (lan, guest, ...) to its L3 device; fall back to the configured device.
+add_net() {
+	local dev=""
+	network_get_device dev "$1"
+	[ -n "$dev" ] || dev="$(uci -q get network."$1".device)"
+	[ -n "$dev" ] || return 0
+	procd_append_param command -i "$dev"
+	NET_DEVS="$NET_DEVS $dev"
+	NETS_ADDED=1
+}
+
+# ---- kernel fast path (package vbanhub-fastpath): tc eBPF program on each listen device ----
+# Forwards routed packets without gain inside the kernel; the daemon fills its maps and handles
+# everything else. Removing the filter (stop) hands all traffic back to the daemon.
+BPF_OBJ=/lib/bpf/vbanhub.o
+BPF_PIN=/sys/fs/bpf/tc/globals
+TC_PREF=49
+TC_DEVS=/var/run/vbanhub.tcdevs
+GRO_DEVS=/var/run/vbanhub.grolist
+
+# Fraglist GRO (rx-gro-list, on by default on e.g. mediatek) merges back-to-back datagrams of a
+# flow into one skb per port. The tc program cannot rewrite such a merged skb, so those packets
+# fall back to the daemon: slower, and reordered against the ones the kernel forwards (measured
+# on an RT-AX52: ~30 % of a Voicemeeter stream). With fastpath_gro_off the hub turns rx-gro-list
+# off on the ports of its listen bridges and restores them on stop. Trade-off: other bulk
+# traffic routed by the CPU loses fraglist GRO (normal GRO stays on).
+gro_list_off() {   # $@ = listen devices (bridges or plain ports)
+	local dev p ports
+	for dev in "$@"; do
+		ports="$dev"
+		[ -d /sys/class/net/$dev/brif ] && ports="$(ls /sys/class/net/$dev/brif)"
+		for p in $ports; do
+			ethtool -k "$p" 2>/dev/null | grep -q '^rx-gro-list: on$' || continue
+			ethtool -K "$p" rx-gro-list off 2>/dev/null && echo "$p" >> $GRO_DEVS
+		done
+	done
+}
+
+gro_list_restore() {
+	local p
+	for p in $(cat $GRO_DEVS 2>/dev/null); do
+		ethtool -K "$p" rx-gro-list on 2>/dev/null
+	done
+	rm -f $GRO_DEVS
+}
+
+fastpath_off() {
+	local dev
+	for dev in $(cat $TC_DEVS 2>/dev/null); do
+		tc filter del dev "$dev" ingress pref $TC_PREF 2>/dev/null
+	done
+	rm -f $TC_DEVS
+	gro_list_restore
+	# Unpin the maps too: the daemon refills them on start, and a new object version may
+	# change their layout (tc refuses to reuse a pinned map that differs).
+	rm -f $BPF_PIN/vbanhub_* 2>/dev/null
+}
+
+fastpath_on() {   # $@ = devices; returns 0 if attached to at least one
+	local dev ok=1
+	fastpath_off
+	[ -f $BPF_OBJ ] && command -v tc >/dev/null 2>&1 || return 1
+	grep -q ' /sys/fs/bpf bpf' /proc/mounts || mount -t bpf bpf /sys/fs/bpf 2>/dev/null || return 1
+	for dev in "$@"; do
+		tc qdisc add dev "$dev" clsact 2>/dev/null   # may already exist (shared with e.g. qosify)
+		if tc filter replace dev "$dev" ingress pref $TC_PREF handle 1 bpf direct-action \
+			obj $BPF_OBJ sec tc 2>/dev/null; then
+			echo "$dev" >> $TC_DEVS
+			ok=0
+		else
+			logger -t vbanhub "kernel fast path: cannot attach to $dev, the daemon forwards its traffic"
+		fi
+	done
+	return $ok
+}
+
+stop_service() {
+	fastpath_off
+}
+
+append_target() {
+	procd_append_param command -T "$1"
+}
+
+service_triggers() {
+	procd_add_reload_trigger vbanhub
+}
+
+# Delete routes whose transmitter or receiver endpoint no longer exists. Runs on every start/reload,
+# so removing an endpoint (LuCI, uci, ...) cleans up after itself. A second run finds nothing to do.
+prune_routes() {
+	local sec from to n=0
+	for sec in $(uci -X show vbanhub 2>/dev/null | sed -n 's/^vbanhub\.\([^.=]*\)=route$/\1/p'); do
+		from="$(uci -q get vbanhub.$sec.from)"; to="$(uci -q get vbanhub.$sec.to)"
+		if [ -z "$from" ] || [ -z "$to" ] ||
+		   [ "$(uci -q get vbanhub.$from)" != endpoint ] || [ "$(uci -q get vbanhub.$to)" != endpoint ]; then
+			uci -q delete vbanhub.$sec && n=$((n + 1))
+		fi
+	done
+	if [ "$n" -gt 0 ]; then
+		uci commit vbanhub
+		logger -t vbanhub "removed $n route(s) whose endpoint no longer exists"
+	fi
+}
+
+prune() {
+	prune_routes
+}
+
+# Volume knob used by LuCI (its session may not be allowed to call 'uci apply'): validates strictly,
+# commits and re-reads the routes without restarting or dropping packets.
+setvol() {
+	local sec="$1" gain="$2" mute="$3"
+	case "$sec" in ''|*[!A-Za-z0-9_]*) echo "bad section" >&2; return 1 ;; esac
+	case "$gain" in ''|*[!0-9]*) echo "bad gain" >&2; return 1 ;; esac
+	case "$mute" in 0|1) ;; *) echo "bad mute" >&2; return 1 ;; esac
+	[ "$gain" -gt 200 ] && gain=200
+	if [ "$sec" != main ]; then
+		case "$(uci -q get vbanhub.$sec)" in
+			route|endpoint) ;;
+			*) echo "no such route/endpoint (save and apply the page first)" >&2; return 1 ;;
+		esac
+	fi
+	uci set vbanhub.$sec.gain="$gain"
+	uci set vbanhub.$sec.mute="$mute"
+	uci commit vbanhub
+	reload_service
+}
+
+# Certificate authority for secure VBAN (LuCI Security tab). File arguments may only be the
+# fixed upload paths. Commands that change the hub's identity restart the service; a
+# revocation reloads it (live sessions of the revoked device end at once).
+cert() {
+	local c="$1" days
+	shift
+	mkdir -p /etc/vbanhub
+	case "$c" in
+		prepare)     # called by LuCI before it writes an upload
+			mkdir -p $UPLOAD_DIR && chown root:root $UPLOAD_DIR && chmod 0700 $UPLOAD_DIR
+			rm -f $UPLOAD.req $UPLOAD.crt $UPLOAD.key ;;
+		status|export-ca)
+			/usr/sbin/vbanhub cert "$c" ;;
+		init)        # <ca name> <years> <hub name>
+			/usr/sbin/vbanhub cert init "$1" "$2" "$3" && restart >/dev/null 2>&1 ;;
+		import)      # <hub name> [withkey]
+			if [ "$2" = withkey ]; then
+				/usr/sbin/vbanhub cert import $UPLOAD.crt $UPLOAD.key "$1"
+			else
+				/usr/sbin/vbanhub cert import $UPLOAD.crt "$1"
+			fi
+			local r=$?
+			rm -f $UPLOAD.key $UPLOAD.crt
+			[ $r = 0 ] && restart >/dev/null 2>&1
+			return $r ;;
+		hub-cert)
+			/usr/sbin/vbanhub cert hub-cert $UPLOAD.crt && restart >/dev/null 2>&1
+			rm -f $UPLOAD.crt ;;
+		hub-renew)   # <hub name> <days>
+			/usr/sbin/vbanhub cert hub-renew "$1" "$2" && restart >/dev/null 2>&1 ;;
+		hub-request)
+			cat $PKI/hub.req ;;
+		sign)        # <days>, request in $UPLOAD.req
+			/usr/sbin/vbanhub cert sign $UPLOAD.req "$1"
+			local r=$?
+			rm -f $UPLOAD.req
+			return $r ;;
+		revoke)      # <serial>
+			case "$1" in ''|*[!0-9]*) echo "bad serial" >&2; return 1 ;; esac
+			/usr/sbin/vbanhub cert revoke "$1" && procd_send_signal vbanhub ;;
+		reset)
+			/usr/sbin/vbanhub cert reset && restart >/dev/null 2>&1 ;;
+		*)
+			echo "cert: prepare | status | export-ca | init <ca> <years> <hub> | import <hub> [withkey] | hub-cert | hub-renew <hub> <days> | hub-request | sign <days> | revoke <serial> | reset" >&2
+			return 2 ;;
+	esac
+}
+
+reload_service() {
+	prune_routes
+	# Changed settings (port, networks, scan, name...) or a service that is not running yet (just enabled
+	# in LuCI) need a full restart; a route-only change just re-reads the routes without dropping packets.
+	if ! pidof vbanhub >/dev/null || [ "$(uci -q show vbanhub.main | grep -v '\.\(gain\|mute\)=' | md5sum)" != "$(cat /var/run/vbanhub.sig 2>/dev/null)" ]; then
+		restart
+		return
+	fi
+	config_load vbanhub
+	gen_conf
+	procd_send_signal vbanhub   # SIGHUP: reload routes, no packet loss
+}
+
+start_service() {
+	local enabled port dscp mdns iface scan_interval scan_ports openfw hub_name fastpath gro_off
+	prune_routes
+	uci -q show vbanhub.main | grep -v '\.\(gain\|mute\)=' | md5sum > /var/run/vbanhub.sig
+	config_load vbanhub
+	config_get_bool enabled main enabled 0
+	config_get port main port 6980
+	config_get dscp main dscp 46
+	config_get_bool mdns main mdns 1
+	if [ "$enabled" != 1 ]; then
+		fastpath_off
+		gen_mdns 0 "$port"
+		fw_sync ""
+		return 0
+	fi
+	gen_conf
+	gen_mdns "$mdns" "$port"
+	# Secure VBAN over the internet: only with a hub certificate, and only when asked for.
+	local internet inet_net inet_dev z
+	INTERNET_ZONE=""; inet_dev=""
+	config_get_bool internet main internet 0
+	config_get inet_net main internet_network wan
+	if [ "$internet" = 1 ] && [ -s $PKI/hub.crt ] && [ -s $PKI/hub.key ]; then
+		network_get_device inet_dev "$inet_net"
+		[ -n "$inet_dev" ] || inet_dev="$(uci -q get network."$inet_net".device)"
+		z="$(zone_of_net "$inet_net")" && INTERNET_ZONE="$(uci -q get "firewall.@zone[$z].name")"
+	elif [ "$internet" = 1 ]; then
+		logger -t vbanhub "internet access needs secure VBAN: create a CA in the Security tab first"
+	fi
+	config_get_bool openfw main open_firewall 1
+	if [ "$openfw" = 1 ]; then fw_sync "$port"; else fw_sync ""; fi
+
+	procd_open_instance
+	# Bind to one interface (default: the LAN device) so the WAN never reaches it.
+
+	# Unprivileged: runs as nobody; only the state dir is writable.
+	mkdir -p /var/run/vbanhub
+	chown nobody:nogroup /var/run/vbanhub 2>/dev/null || chown nobody /var/run/vbanhub
+	chmod 755 /var/run/vbanhub
+	chmod 644 $CONF
+
+	procd_set_param command /usr/sbin/vbanhub -p "$port" -t "$dscp" -c $CONF -s /var/run/vbanhub/status.json
+	# Listen only on the selected networks (LuCI: Listen on networks). Fail closed.
+	NETS_ADDED=0
+	NET_DEVS=""
+	config_list_foreach main network add_net
+	if [ "$NETS_ADDED" = 0 ]; then
+		config_get iface main iface            # legacy: a device name
+		if [ -n "$iface" ] && [ "$iface" != "*" ]; then
+			procd_append_param command -i "$iface"
+			NET_DEVS="$iface"
+		else
+			add_net lan
+			[ "$NETS_ADDED" = 1 ] || procd_append_param command -i none
+		fi
+	fi
+	config_get hub_name main hub_name
+	[ -n "$hub_name" ] || hub_name="$(cat /proc/sys/kernel/hostname 2>/dev/null) VBAN hub"
+	procd_append_param command -N "$hub_name"
+	config_get scan_interval main scan_interval 0
+	config_get scan_ports main scan_ports 6980
+	case "$scan_interval" in *[!0-9]*|'') scan_interval=0 ;; esac
+	case "$scan_ports" in *[!0-9,]*|'') scan_ports=6980 ;; esac
+	procd_append_param command -S "$scan_interval" -P "$scan_ports"
+	config_list_foreach main scan_target append_target
+	# Kernel fast path if installed and enabled: the daemon starts as root to open the pinned maps,
+	# then drops to nobody keeping only CAP_BPF. Otherwise procd starts it as nobody directly.
+	# Kernel fast path and/or secure VBAN: the daemon starts as root (to open the pinned maps and
+	# read hub.key), then drops to nobody (keeping only CAP_BPF for the maps). Otherwise procd
+	# starts it as nobody directly.
+	local asroot=0
+	config_get_bool fastpath main fastpath 1
+	if [ "$fastpath" = 1 ] && [ -n "$NET_DEVS" ] && fastpath_on $NET_DEVS; then
+		config_get_bool gro_off main fastpath_gro_off 1
+		[ "$gro_off" = 1 ] && command -v ethtool >/dev/null 2>&1 && gro_list_off $NET_DEVS
+		procd_append_param command -B $BPF_PIN
+		asroot=1
+	else
+		fastpath_off
+	fi
+	if [ -s $PKI/hub.crt ] && [ -s $PKI/hub.key ]; then
+		procd_append_param command -K $PKI
+		[ -n "$inet_dev" ] && procd_append_param command -W "$inet_dev"
+		asroot=1
+	fi
+	if [ "$asroot" = 1 ]; then
+		procd_append_param command -U nobody
+	else
+		procd_set_param user nobody
+	fi
+	procd_set_param respawn
+	procd_set_param limits nofile=64
+	procd_close_instance
+}
