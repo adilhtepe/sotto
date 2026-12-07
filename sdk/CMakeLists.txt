@@ -36,6 +36,12 @@ if(VBAN_ENABLE_SECURE)
     add_library(vban_monocypher OBJECT third_party/monocypher/monocypher.c)
     set_target_properties(vban_monocypher PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
     target_include_directories(vban_monocypher PUBLIC third_party/monocypher)
+    # MSVC 19.52 (Visual Studio 2026) miscompiles X25519 for 32-bit x86 at /O2 when it generates SSE2 code:
+    # wrong public keys and shared secrets, so no handshake with any other build. 19.51 and x64/ARM64 are fine,
+    # and so is /arch:IA32, which costs the SIMD ChaCha20 on this one target. tests/test_kat.c is the guard.
+    if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
+        target_compile_options(vban_monocypher PRIVATE /arch:IA32)
+    endif()
     list(APPEND VBAN_SOURCES $<TARGET_OBJECTS:vban_monocypher>)
 endif()
 
@@ -117,6 +123,10 @@ if(VBAN_BUILD_TESTS)
         target_link_libraries(vban_secure_test PRIVATE vban)
         target_compile_options(vban_secure_test PRIVATE ${VBAN_WARN})
         add_test(NAME vban_secure_test COMMAND vban_secure_test)
+        add_executable(vban_kat_test tests/test_kat.c)
+        target_link_libraries(vban_kat_test PRIVATE vban)
+        target_compile_options(vban_kat_test PRIVATE ${VBAN_WARN})
+        add_test(NAME vban_kat_test COMMAND vban_kat_test)
     endif()
 endif()
 
