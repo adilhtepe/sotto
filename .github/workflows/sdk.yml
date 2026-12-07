@@ -1,19 +1,25 @@
 # VBAN SDK CI: build + run the test suite on every desktop backend, and
 # compile the embedded backends (ESP-IDF component, Arduino library).
 # All jobs build with VBAN_WERROR=ON, so a new warning fails CI.
-name: ci
+name: sdk
 
 on:
   push:
+    paths: [sdk/**, .github/workflows/sdk.yml]
   pull_request:
+    paths: [sdk/**, .github/workflows/sdk.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: sdk-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sdk
 
 jobs:
   # ------------------------------------------------------------------ native
@@ -79,6 +85,7 @@ jobs:
     defaults:
       run:
         shell: msys2 {0}
+        working-directory: sdk
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -141,7 +148,7 @@ jobs:
           ./vban_tests_android
 
   # ------------------------------------------------------------------ ESP-IDF
-  # The SDK root is an IDF component (ESP_PLATFORM branch of CMakeLists.txt);
+  # sdk/ is an IDF component (ESP_PLATFORM branch of CMakeLists.txt);
   # ci/esp-idf is a minimal app that links every module.
   esp-idf:
     name: esp-idf-${{ matrix.target }}
@@ -166,7 +173,7 @@ jobs:
           if grep -E '(/src/|/ci/).*warning:' ci/esp-idf/build.log; then exit 1; fi
 
   # ------------------------------------------------------------------ Arduino
-  # Installs the repo as a library (library.properties) and compiles a sketch.
+  # Installs sdk/ as a library (library.properties) and compiles a sketch.
   arduino:
     name: arduino-${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -195,9 +202,9 @@ jobs:
           fqbn: ${{ matrix.fqbn }}
           platforms: ${{ matrix.platforms }}
           libraries: |
-            - source-path: ./
+            - source-path: ./sdk
           sketch-paths: |
-            - ci/arduino/vban_smoke
+            - sdk/ci/arduino/vban_smoke
           cli-compile-flags: |
             - --warnings
             - all

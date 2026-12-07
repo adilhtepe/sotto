@@ -1,16 +1,16 @@
-# sotto-linux
+# Sotto for Linux
 
-Two ways to give Linux a VBAN sound card. Both are part of the **Sotto** project and use `sotto-sdk`
-as a submodule.
+Two ways to give Linux a VBAN sound card. Both are part of the **Sotto** project and build the SDK
+from `../sdk`.
 - **`kernel/`: `snd-vban`.** An ALSA virtual sound card in the kernel, which needs no daemon.
   Playback leaves as a VBAN stream; capture plays a received one. See `kernel/README.md`.
 - **`pipewire/`: `sotto-pw`.** Creates "Sotto out" (a sink sent as VBAN) and "Sotto in" (a source
   fed from VBAN) on PipeWire, in user space, with no kernel module.
 
 ```bash
-git clone --recursive <url of sotto-linux>
-make -C sotto-linux/kernel                       # the kernel module, for the running kernel
-cmake -S sotto-linux -B build && cmake --build build   # sotto-pw (needs libpipewire-0.3-dev)
+git clone https://github.com/adilhtepe/sotto
+make -C sotto/linux/kernel                       # the kernel module, for the running kernel
+cmake -S sotto/linux -B build && cmake --build build   # sotto-pw (needs libpipewire-0.3-dev)
 build/sotto-pw -i 192.168.2.1 -o Desktop -n Mix  # "Sotto out" -> 192.168.2.1, "Sotto in" <- stream Mix
 ```
 

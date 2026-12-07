@@ -38,7 +38,7 @@
 #endif
 #include "miniaudio.h"
 
-#include "sdk/examples/common.h"
+#include "../sdk/examples/common.h"
 #include "vban/vban_atomic.h"
 #if !defined(_WIN32)
 #include <unistd.h>                   /* gethostname */

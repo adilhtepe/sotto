@@ -288,7 +288,7 @@ vban_tx_write_f32(&amp;tx, block, 64);</pre>
       <div class="term">
         <div class="bar"><span class="mono">bash</span><button class="copy" id="copy" type="button" data-i18n="start.copy">Copy</button></div>
 <pre id="cmds"><span class="c" data-i18n="start.c1"># get the code</span>
-<span class="p">$</span> git clone https://github.com/adilhtepe/sotto-sdk &amp;&amp; cd sotto-sdk
+<span class="p">$</span> git clone https://github.com/adilhtepe/sotto &amp;&amp; cd sotto/sdk
 <span class="p">$</span> cmake -S . -B build &amp;&amp; cmake --build build -j
 <span class="c" data-i18n="start.c2"># listen on 6980 and play through ALSA</span>
 <span class="p">$</span> ./build/vban_recv -n Stream1 | aplay -f S16_LE -r 48000 -c 2

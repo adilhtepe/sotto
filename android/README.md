@@ -44,7 +44,7 @@ val locks = VbanNetworkLocks(context).acquire()   // MulticastLock + low-latency
 Composite build: Gradle builds the library from source with your app.
 ```kotlin
 // settings.gradle.kts
-includeBuild("../sotto-android")   // cloned with --recursive (it needs its sdk submodule)
+includeBuild("../sotto/android")   // a clone of the sotto repository (it builds ../sdk)
 // app/build.gradle.kts
 dependencies { implementation("vban.sdk:vban:1.0.0") }
 ```

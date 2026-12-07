@@ -1,13 +1,13 @@
 # sotto
 
 Plays a VBAN stream on any sound device, or sends any sound device as a VBAN stream, on Windows,
-macOS and Linux. It is part of the **Sotto** project and uses `sotto-sdk` as a submodule. On macOS and
-Windows, the Sotto virtual sound cards (`sotto-macos`, `sotto-windows`) appear as ordinary devices
+macOS and Linux. It is part of the **Sotto** project and builds the SDK from `../sdk`. On macOS and
+Windows, the Sotto virtual sound cards (`../macos`, `../windows`) appear as ordinary devices
 to pick with `-d`.
 
 ```bash
-git clone --recursive <url of sotto-app>
-cmake -S sotto-app -B build && cmake --build build
+git clone https://github.com/adilhtepe/sotto
+cmake -S sotto/app -B build && cmake --build build
 build/sotto devices                                    # list devices
 build/sotto play -n Mix -d "Speakers"                  # VBAN -> a device
 build/sotto send -i 192.168.2.1 -n Desk -d "Sotto Out" # a device -> VBAN

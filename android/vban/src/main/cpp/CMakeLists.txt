@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.13)
 project(vban_jni C)
 
-set(VBAN_SDK_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../sdk)
+set(VBAN_SDK_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../../sdk)
 set(VBAN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(VBAN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(VBAN_BUILD_BENCH OFF CACHE BOOL "" FORCE)

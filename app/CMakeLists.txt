@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.13)
 project(sotto_app C CXX)
-# The SDK (submodule): library and the vban_* example tools, no tests or benchmarks
+# The SDK (../sdk): library and the vban_* example tools, no tests or benchmarks
 set(VBAN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(VBAN_BUILD_BENCH OFF CACHE BOOL "" FORCE)
-add_subdirectory(sdk)
+add_subdirectory(../sdk sdk)
 
 # sotto: VBAN to/from any sound device (miniaudio: WASAPI, CoreAudio, ALSA, PulseAudio, JACK...)
 add_executable(sotto sotto.c)

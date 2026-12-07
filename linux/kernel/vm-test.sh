@@ -2,7 +2,7 @@
 # Runs INSIDE the throwaway VM. Tests snd-vban end to end with the SDK tools.
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
-SDK=$R/sdk
+SDK=$R/../sdk
 OUT=/tmp/vmtest; mkdir -p $OUT; cd $OUT
 B=${SDK_BUILD:-$R/build/sdk}   # vban_send / vban_recv: cmake -B build && cmake --build build
 echo "== kernel $(uname -r), loading modules"

@@ -73,7 +73,7 @@ ctest --test-dir build
 Options: `VBAN_BUILD_TESTS`, `VBAN_BUILD_EXAMPLES`, `VBAN_BUILD_BENCH`, `VBAN_ENABLE_NET`, `VBAN_SANITIZE`,
 `VBAN_WERROR` (warnings are errors; CI turns it on).
 
-**CI**: `.github/workflows/ci.yml` builds with `VBAN_WERROR=ON` and runs both test programs on Linux
+**CI**: `.github/workflows/sdk.yml` (at the repository root) builds with `VBAN_WERROR=ON` and runs both test programs on Linux
 (GCC, Clang+ASan, aarch64/armhf under qemu), macOS (arm64, x86-64), Windows (MSVC x64/x86/ARM64,
 clang-cl, MinGW UCRT64/MINGW32/CLANG64). It also builds Android (NDK, all four ABIs; the x86_64
 tests run statically linked), the ESP-IDF component (`ci/esp-idf`) and an Arduino sketch
@@ -338,7 +338,7 @@ latency you hear is set by the packet size and buffer targets above.
        duplicate check now runs first.
    - **Fast-path cost** is unchanged within noise (1.03 / 7.3 ns per frame without / with resampling).
 
-10. **Kernel ring parity (`vban_parity`).** The kernel module's receive ring (`shared/vban_kring.h`, shared with the kernel module in `sotto-linux`,
+10. **Kernel ring parity (`vban_parity`).** The kernel module's receive ring (`shared/vban_kring.h`, shared with the kernel module in `../linux`,
     integer-only) was made buildable in userspace and run through `vban_netsim` next to the SDK
     jitter buffer, on identical networks and buffering. It found three kernel problems the VM
     tests could not: a stalled-hole lockup (14 re-primes, +66 % glitch on congested Wi-Fi), a slip
@@ -395,7 +395,7 @@ Verified here, on a Linux host. Every build below used `-DVBAN_WERROR=ON` (or th
 - **Arduino-ESP32** core 3.3.12 (esp32, esp32c3): compiles and links with the lwIP socket layer on.
 
 Not run here: MSVC (x64, x86 and ARM64, which uses the `_InterlockedOr` atomics), clang-cl and macOS
-(mach clock, QoS class, no `recvmmsg`). `.github/workflows/ci.yml` builds and
+(mach clock, QoS class, no `recvmmsg`). `.github/workflows/sdk.yml` builds and
 tests all of the platforms above plus these on GitHub-hosted runners, but it has not run yet: this
 folder is not a git repository. `ci/run-local.sh` reproduces the jobs a Linux host can run.
 
@@ -405,13 +405,13 @@ by an ISR; now masked with `ATOMIC_BLOCK`); `find_library(m)` missed libm in cro
 `-lm` was dropped and links failed (now a link probe); and MinGW `-Wpedantic` rejected the
 `GetProcAddress` casts.
 
-### Linux kernel sound card (`sotto-linux` repository)
+### Linux kernel sound card (`../linux`)
 `snd-vban` is an ALSA virtual sound card. Playback is sent as a VBAN stream and capture receives
 one, so any Linux application (PipeWire, JACK, `aplay`/`arecord`) can use VBAN without a daemon.
 
 It is built from the SDK's protocol code, integer-only. It was tested end to end in a QEMU VM on
 the host's own kernel (7.0): a clean 440 Hz tone in both directions, redundant copies de-duplicated,
-30 open/close cycles, clean unload, no kernel warnings. See the `sotto-linux` repository.
+30 open/close cycles, clean unload, no kernel warnings. See `../linux`.
 
 ### Android notes
 - **Permissions:** `android.permission.INTERNET`. To receive broadcast or multicast VBAN (and PING0
@@ -423,7 +423,7 @@ the host's own kernel (7.0): a clean 440 Hz tone in both directions, redundant c
 - **Audio thread:** call `vban_jb_pull_*` from an AAudio / Oboe data callback. For the network thread,
   `vban_thread_realtime()` tries `SCHED_FIFO` first, which apps are refused, then nice −19
   (`THREAD_PRIORITY_URGENT_AUDIO`). Whether a given device grants −19 to apps was not verified here.
-- **Kotlin/Java:** the `sotto-android` repository holds a Kotlin library (`vban.sdk`: `VbanSender`,
+- **Kotlin/Java:** `../android` holds a Kotlin library (`vban.sdk`: `VbanSender`,
   `VbanReceiver`, `VbanDiscovery`, `VbanCommand`, `VbanNetworkLocks`) over a JNI layer, and builds a
   128 KB AAR.
 
@@ -450,19 +450,19 @@ packets non-stop. These need authentication: use secure VBAN (next section) betw
 keep plain VBAN on trusted networks or inside a VPN such as WireGuard.
 
 ## The Sotto project
-This repository is the SDK. The rest of Sotto lives in sibling repositories that use it as a git
-submodule:
+This directory is the SDK. The rest of Sotto lives in sibling directories of the same repository
+and builds it from here:
 
-| Repository | What it is |
+| Directory | What it is |
 |---|---|
-| `sotto` | The umbrella project: every repository below as a submodule, plus the website |
-| `sotto-sdk` | This C99 SDK: protocol, jitter buffer, mixer, secure VBAN, tests |
-| `sotto-app` | `sotto`: VBAN to and from any sound device on Windows, macOS and Linux |
-| `sotto-linux` | ALSA kernel sound card `snd-vban`, and "Sotto in" / "Sotto out" on PipeWire |
-| `sotto-windows` | "Sotto out" virtual sound card for Windows (a fork of the Scream driver) |
-| `sotto-macos` | "Sotto Out" / "Sotto In" virtual devices for macOS (CoreAudio plug-in) |
-| `sotto-android` | Kotlin library for Android |
-| `sotto-hub` | OpenWrt hub: routing, mixer, secure VBAN CA, LuCI, eBPF fast path |
+| `sdk/` | This C99 SDK: protocol, jitter buffer, mixer, secure VBAN, tests |
+| `app/` | `sotto`: VBAN to and from any sound device on Windows, macOS and Linux |
+| `linux/` | ALSA kernel sound card `snd-vban`, and "Sotto in" / "Sotto out" on PipeWire |
+| `windows/` | "Sotto out" virtual sound card for Windows (a fork of the Scream driver) |
+| `macos/` | "Sotto Out" / "Sotto In" virtual devices for macOS (CoreAudio plug-in) |
+| `android/` | Kotlin library for Android |
+| `hub/` | OpenWrt hub: routing, mixer, secure VBAN CA, LuCI, eBPF fast path |
+| `site/` | The website |
 
 ## Secure VBAN (`vban_secure.h`, ADR-003)
 An optional layer (`-DVBAN_ENABLE_SECURE=ON`, the default) that authenticates and encrypts VBAN

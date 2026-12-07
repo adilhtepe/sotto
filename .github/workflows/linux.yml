@@ -1,14 +1,20 @@
-name: ci
-on: [push, pull_request, workflow_dispatch]
+name: linux
+on:
+  push:
+    paths: [linux/**, sdk/**, .github/workflows/linux.yml]
+  pull_request:
+    paths: [linux/**, sdk/**, .github/workflows/linux.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   kernel-module:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linux
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
       - name: Kernel headers
         run: sudo apt-get update && sudo apt-get install -y linux-headers-$(uname -r)
       - name: Build snd-vban (W=1)
@@ -16,15 +22,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: snd-vban-${{ runner.os }}
-          path: kernel/snd-vban.ko
+          path: linux/kernel/snd-vban.ko
 
   kernel-vm-test:
     # Loads the module only inside a throwaway QEMU VM (virtme-ng), never on the runner itself.
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linux
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
       - name: Tools
         run: |
           sudo apt-get update
@@ -53,7 +60,5 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential cmake pkg-config \
             libpipewire-0.3-dev pipewire pipewire-bin wireplumber python3 dbus
       - uses: actions/checkout@v4
-        with:
-          submodules: true
       - name: Build sotto-pw and test it against a real PipeWire daemon
-        run: SRC=$GITHUB_WORKSPACE sh pipewire/container-test.sh | tee pw.log; grep -q "PASS Sotto out" pw.log && grep -q "PASS Sotto in" pw.log
+        run: SRC=$GITHUB_WORKSPACE/linux sh linux/pipewire/container-test.sh | tee pw.log; grep -q "PASS Sotto out" pw.log && grep -q "PASS Sotto in" pw.log

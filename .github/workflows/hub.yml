@@ -1,16 +1,22 @@
-name: ci
-on: [push, pull_request, workflow_dispatch]
+name: hub
+on:
+  push:
+    paths: [hub/**, sdk/**, .github/workflows/hub.yml]
+  pull_request:
+    paths: [hub/**, sdk/**, .github/workflows/hub.yml]
+  workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: hub
 jobs:
   hub:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
       - name: Secure layer is the SDK's, unmodified
-        run: sh tools/sync-secure.sh sdk && git diff --exit-code -- package/vbanhub/src/secure ':!package/vbanhub/src/secure/SDK_REVISION'
+        run: sh tools/sync-secure.sh ../sdk && git diff --exit-code -- package/vbanhub/src/secure ':!package/vbanhub/src/secure/SDK_REVISION'
       - name: Daemon
         run: make -C package/vbanhub/src CFLAGS=-O2
       - name: eBPF program (little and big endian)
@@ -21,7 +27,7 @@ jobs:
           clang -O2 -g -Wall -target bpfeb -I/usr/include/$(uname -m)-linux-gnu -c vbanhub.bpf.c -o vbanhub.bpfeb.o
       - name: SDK tools for the secure tests
         run: |
-          cmake -S sdk -B sdk-build -DCMAKE_BUILD_TYPE=Release -DVBAN_BUILD_TESTS=OFF -DVBAN_BUILD_BENCH=OFF
+          cmake -S ../sdk -B sdk-build -DCMAKE_BUILD_TYPE=Release -DVBAN_BUILD_TESTS=OFF -DVBAN_BUILD_BENCH=OFF
           cmake --build sdk-build --parallel --target vban_send vban_recv vban_cert
       - name: Tests
         run: |

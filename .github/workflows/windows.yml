@@ -1,7 +1,15 @@
-name: ci
-on: [push, pull_request, workflow_dispatch]
+name: windows
+on:
+  push:
+    paths: [windows/**, .github/workflows/windows.yml]
+  pull_request:
+    paths: [windows/**, .github/workflows/windows.yml]
+  workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: windows
 jobs:
   driver:
     name: driver (${{ matrix.platform }})
@@ -102,4 +110,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SottoVBAN-${{ matrix.platform }}
-          path: pkg/SottoVBAN-${{ matrix.platform }}
+          path: windows/pkg/SottoVBAN-${{ matrix.platform }}

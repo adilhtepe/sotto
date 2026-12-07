@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.13)
 project(sotto_linux C CXX)
-# The SDK (submodule): library and the vban_* tools the tests use
+# The SDK (../sdk): library and the vban_* tools the tests use
 set(VBAN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(VBAN_BUILD_BENCH OFF CACHE BOOL "" FORCE)
-add_subdirectory(sdk)
+add_subdirectory(../sdk sdk)
 
 # sotto-pw: "Sotto in" / "Sotto out" virtual devices on PipeWire
 # (built when libpipewire-0.3 development files are installed)

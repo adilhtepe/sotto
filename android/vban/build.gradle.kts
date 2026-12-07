@@ -55,7 +55,7 @@ val buildHostJni by tasks.registering(Exec::class) {
     val src = file("src/main/cpp")
     val out = hostJniDir.get().asFile
     inputs.dir(src)
-    inputs.dir(file("../sdk/src"))
+    inputs.dir(file("../../sdk/src"))
     outputs.dir(out)
     commandLine("sh", "-c",
         "cmake -S '$src' -B '$out' -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build '$out' -j")
