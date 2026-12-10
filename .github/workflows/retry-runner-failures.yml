@@ -1,0 +1,46 @@
+name: retry-runner-failures
+
+# A job can fail without running a single step when GitHub has no hosted runner
+# for it (macOS arm64 is often short of capacity: "The job was not acquired by
+# Runner of type hosted even after multiple attempts"), or when its runner dies.
+# That is not a fault in the code, so re-run such jobs, at most twice per run.
+# A run that also has a real failure is left alone.
+
+on:
+  workflow_run:
+    workflows: [sdk, app, linux, windows, macos, android, hub, pages]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run jobs that never got a working runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          infra='not acquired by Runner|lost communication with the server|runner has received a shutdown signal|hosted runner encountered an error'
+          failed=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            -q '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\(.id)\t\(.name)"')
+          if [ -z "$failed" ]; then echo "No failed jobs."; exit 0; fi
+          real=0
+          while IFS=$'\t' read -r id name; do
+            msgs=$(gh api "repos/$REPO/check-runs/$id/annotations" -q '.[].message' || true)
+            if grep -Eq "$infra" <<<"$msgs"; then
+              echo "runner failure: $name"
+            else
+              echo "real failure:   $name"; real=1
+            fi
+          done <<<"$failed"
+          if [ "$real" = 1 ]; then echo "A job failed on its own; not re-running."; exit 0; fi
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed
+          echo "Re-ran the failed jobs of run $RUN_ID (attempt $ATTEMPT)."
