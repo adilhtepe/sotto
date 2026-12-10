@@ -37,3 +37,5 @@ jobs:
           done
           python3 test/test_secure.py $B sdk-build
           node test/test_luci_render.js package/luci-app-vbanhub/htdocs/luci-static/resources/view/vbanhub/hub.js
+          sh test/test_host.sh
+          sudo apt-get install -y busybox && SH="busybox sh" sh test/test_host.sh   # OpenWrt's shell is ash

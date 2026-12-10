@@ -1,0 +1,10 @@
+#!/bin/sh
+# dnsmasq gave a device a lease (new or renewed). Endpoints that name this device by its host
+# name ('option host') follow its address, so a new DHCP address does not silently stop its
+# routes. Cheap for every other host: the init script returns at once when no endpoint names it.
+
+case "$ACTION" in add|update) ;; *) exit 0 ;; esac
+[ -n "$HOSTNAME" ] && [ -n "$IPADDR" ] || exit 0
+[ -x /etc/init.d/vbanhub ] || exit 0
+uci -q show vbanhub | grep -q '\.host=' || exit 0
+/etc/init.d/vbanhub lease "$HOSTNAME" "$IPADDR"

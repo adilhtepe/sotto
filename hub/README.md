@@ -31,6 +31,18 @@ The daemon route file is now TAB-separated (`route<TAB>ip<TAB>stream<TAB>ip<TAB>
 ## Stream names are optional
 VBAN receivers filter on the stream name, but the hub does not need you to type one. An **input** (transmitter) with no name accepts any stream from its IP (set a name only to pick one of several streams the same IP sends). An **output** (receiver) with no name gets the name the input used, unchanged (set one only when the receiver accepts just one specific name, then the hub rewrites it). Internally `*` means "any" / "keep"; typing `*` as a name is rejected. If one IP sends several streams to the same unnamed-input route they are all forwarded; name the input to pick one. Test: `test/test_names.py <binary>`.
 
+## Devices whose DHCP address changes
+Plain VBAN routes are bound to the sender's IP. When DHCP gives a device a new address, its audio still reaches the
+hub but is no longer routed: nothing plays, and the stream shows up as "not routed" from the new address. Give the
+endpoint its **Host name (DHCP)** (LuCI endpoint field; prefilled by **Add…** when the router knows the name;
+UCI `option host`) and its routes follow it:
+- When routes are generated, the address the host leases now (dnsmasq lease file, name compared case-insensitively)
+  is used; `ip` is the last known address and is used while the device holds no lease.
+- On every new or renewed lease, `/etc/hotplug.d/dhcp/50-vbanhub` calls `/etc/init.d/vbanhub lease <host> <ip>`. Endpoints
+  with that host get the new `ip` (flash is written only when it changed) and the routes are re-read without dropping packets.
+- A static DHCP lease for the device works too, and needs no host name.
+Test: `sh test/test_host.sh` (any POSIX shell; no router needed).
+
 ## Mixing several inputs into one stream
 Receivers that play one stream at a time (sotto, Voicemeeter) garble when two transmitters feed them, because the packets of
 both streams land in one jitter buffer. Mark the receiver **Mix inputs into one stream** (LuCI: receiver endpoint, or

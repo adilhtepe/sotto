@@ -87,6 +87,7 @@ function openAdd(pre) {
 		E('option', { value: 'tx', selected: pre.role === 'tx' ? '' : null }, _('Transmitter (sends audio to the hub)'))
 	]);
 	var ip = E('input', { 'class': 'cbi-input-text', type: 'text', value: pre.ip || '' });
+	var host = E('input', { 'class': 'cbi-input-text', type: 'text', value: pre.host || '' });
 	var port = E('input', { 'class': 'cbi-input-text', type: 'number', min: 1, max: 65535, value: pre.port || 6980 });
 	var dl = E('datalist', { id: 'vbanhub-streams' }, (pre.suggest || []).map(function(n) { return E('option', { value: n }); }));
 	var stream = E('input', { 'class': 'cbi-input-text', type: 'text', maxlength: 16, list: 'vbanhub-streams', value: pre.stream || '' });
@@ -104,7 +105,9 @@ function openAdd(pre) {
 	}
 
 	ui.showModal(_('Add device'), [
-		row(_('Name'), name), row(_('Role'), role), row(_('IP address'), ip), portRow, mixRow,
+		row(_('Name'), name), row(_('Role'), role), row(_('IP address'), ip),
+		row(_('Host name (DHCP)'), host, _('Filled in when the router knows it. Routes then follow this device when DHCP gives it a new address. Leave empty to bind to the IP only.')),
+		portRow, mixRow,
 		row(_('Stream name (optional)'), E('span', {}, [ stream, dl ]), _('Leave empty in most cases. Transmitter: empty = accept any stream from this IP; fill it only to pick one of several streams it sends. Receiver: empty = keep the name the transmitter used; fill it only if the receiver accepts just one specific name. Max 16 characters, spaces allowed.')),
 		err,
 		E('div', { 'class': 'right' }, [
@@ -113,12 +116,14 @@ function openAdd(pre) {
 				var bad = null;
 				if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip.value)) bad = _('Invalid IPv4 address');
 				else if (stream.value && (stream.value.length > 16 || /[\t\r\n*]/.test(stream.value))) bad = _('A stream name is at most 16 characters, without tabs or *');
+				else if (host.value && !/^[A-Za-z0-9]([A-Za-z0-9.-]{0,62})$/.test(host.value)) bad = _('Invalid host name');
 				else if (role.value === 'rx' && !(port.value >= 1 && port.value <= 65535)) bad = _('Invalid port');
 				if (bad) { err.textContent = bad; err.style.display = ''; return; }
 				var id = uci.add('vbanhub', 'endpoint');
 				uci.set('vbanhub', id, 'name', name.value || ip.value);
 				uci.set('vbanhub', id, 'role', role.value);
 				uci.set('vbanhub', id, 'ip', ip.value);
+				if (host.value) uci.set('vbanhub', id, 'host', host.value);
 				if (role.value === 'rx') uci.set('vbanhub', id, 'port', String(port.value));
 				if (role.value === 'rx' && mix.checked) uci.set('vbanhub', id, 'mix', '1');
 				if (stream.value) uci.set('vbanhub', id, 'stream', stream.value);
@@ -478,7 +483,7 @@ return view.extend({
 				E('td', { 'class': 'td' }, known ? E('em', {}, _('already added')) : E('button', {
 					'class': 'cbi-button cbi-button-add',
 					'click': function() {
-						openAdd({ name: l.stream, ip: l.ip, role: 'tx', stream: l.stream,   /* a specific stream was picked, keep its name */
+						openAdd({ name: l.stream, ip: l.ip, host: dhcpHost(l.ip), role: 'tx', stream: l.stream,   /* a specific stream was picked, keep its name */
 							suggest: streamsOf(st, l.ip).map(function(x) { return x.stream; }) });
 					}
 				}, _('Add as transmitter')))
@@ -494,7 +499,7 @@ return view.extend({
 		function have(ip, role) { return eps.some(function(e) { return e.ip === ip && e.role === role; }); }
 		function addEp(d, role) {
 			var mine = streamsOf(st, d.ip), names = mine.map(function(x) { return x.stream; });
-			openAdd({ name: d.host || d.device || d.ip, ip: d.ip, port: d.port, role: role,
+			openAdd({ name: d.host || d.device || d.ip, ip: d.ip, host: dhcpHost(d.ip), port: d.port, role: role,
 				stream: '',
 				suggest: role === 'tx' ? names : (st.streams || []).map(function(x) { return x.stream; }) });
 		}
@@ -515,6 +520,14 @@ return view.extend({
 			]);
 		});
 		var hints = this.hints || {};
+		/* The DHCP host name the router knows for an address (the dialog's Host name), or ''. */
+		function dhcpHost(ip) {
+			var m = Object.keys(hints).filter(function(mac) {
+				var h = hints[mac];
+				return h.name && ((h.ipaddrs || []).indexOf(ip) >= 0 || h.ipv4 === ip);
+			})[0];
+			return m ? hints[m].name : '';
+		}
 		var known = Object.keys(hints).map(function(mac) {
 			var h = hints[mac], ips = (h.ipaddrs || (h.ipv4 ? [ h.ipv4 ] : [])).filter(function(x) { return x; });
 			return ips.length ? { mac: mac, name: h.name || '', ip: ips[0] } : null;
@@ -528,7 +541,7 @@ return view.extend({
 					added.length ? E('em', {}, _('added as %s').format(added.join(', ')) + ' ') : '',
 					E('button', { 'class': 'cbi-button cbi-button-add', 'click': function() {
 						var names = mine.map(function(x) { return x.stream; });
-						openAdd({ name: k.name || k.ip, ip: k.ip, port: 6980, role: names.length ? 'tx' : 'rx',
+						openAdd({ name: k.name || k.ip, ip: k.ip, host: k.name, port: 6980, role: names.length ? 'tx' : 'rx',
 							stream: '',
 							suggest: names.length ? names : (st.streams || []).map(function(x) { return x.stream; }) });
 					} }, _('Add…'))
@@ -644,8 +657,12 @@ return view.extend({
 		o.validate = function(section_id, value) {
 			var c = this.map.lookupOption('cert', section_id);
 			var cert = c ? c[0].formvalue(section_id) : uci.get('vbanhub', section_id, 'cert');
-			return (value || cert) ? true : _('An IP address, or a certificate name for a secure device');
+			var h = this.map.lookupOption('host', section_id);
+			var host = h ? h[0].formvalue(section_id) : uci.get('vbanhub', section_id, 'host');
+			return (value || cert || host) ? true : _('An IP address, a DHCP host name, or a certificate name for a secure device');
 		};
+		o = s.option(form.Value, 'host', _('Host name (DHCP)'), _('Optional. The name this device gets its DHCP lease with (see "Devices connected to this router"). Its routes then follow it when DHCP gives it a new address; the IP above is kept as its last known address.'));
+		o.datatype = 'hostname'; o.rmempty = true;
 		o = s.option(form.Value, 'cert', _('Certificate (secure)'), _('Secure VBAN: the name in this device\'s certificate (Security tab). Its audio is then accepted only from its encrypted session, from any address, and outputs to it are encrypted.'));
 		o.datatype = 'maxlength(32)'; o.rmempty = true;
 		o.validate = function(section_id, value) { return (value && /[\t\r\n]/.test(value)) ? _('No tabs or line breaks') : true; };

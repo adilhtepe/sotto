@@ -3,8 +3,9 @@
 . /lib/functions/network.sh
 
 USE_PROCD=1
-EXTRA_COMMANDS="scan prune setvol cert"
+EXTRA_COMMANDS="scan prune setvol cert lease"
 EXTRA_HELP="	scan	Scan the LAN for VBAN devices (PING0)
+	lease	<hostname> <ip>  A DHCP lease changed: endpoints with that host name follow it
 	prune	Delete routes whose endpoints no longer exist
 	setvol	<main|route-id|endpoint-id> <0-200> <0|1>  Set volume percent and mute, applied instantly
 	cert	<command ...>  Secure VBAN certificate authority (see vbanhub cert)"
@@ -29,6 +30,48 @@ ep_gain() {
 	echo "$g"
 }
 
+# DHCP leases written by dnsmasq: "<expiry> <mac> <ip> <hostname> <client-id>".
+leasefile() {
+	local f
+	f="$(uci -q get dhcp.@dnsmasq[0].leasefile)"
+	echo "${f:-/tmp/dhcp.leases}"
+}
+
+# Address of an endpoint. With 'option host' (its DHCP host name) the address it leases now wins,
+# so a device that gets a new address from DHCP keeps its routes; 'ip' is the last address known
+# (kept up to date by /etc/hotplug.d/dhcp/50-vbanhub) and is used while it holds no lease.
+ep_ip() {
+	local ip host leased
+	config_get ip "$1" ip
+	config_get host "$1" host
+	if [ -n "$host" ]; then
+		leased="$(awk -v h="$host" 'tolower($4) == tolower(h) && $3 ~ /^[0-9.]+$/ { ip = $3 } END { print ip }' \
+			"$(leasefile)" 2>/dev/null)"
+		[ -n "$leased" ] && ip="$leased"
+	fi
+	echo "$ip"
+}
+
+# Called by /etc/hotplug.d/dhcp/50-vbanhub: <hostname> <ip>. Endpoints with that host name get
+# the new address as their 'ip' (written only when it changed) and the routes are re-read
+# without dropping packets. Prints nothing and changes nothing for a host no endpoint names.
+lease() {
+	local host="$1" ip="$2" sec n=0
+	case "$ip" in ''|*[!0-9.]*) return 0 ;; esac
+	[ -n "$host" ] && [ "$host" != '*' ] || return 0
+	for sec in $(uci -X show vbanhub 2>/dev/null | sed -n 's/^vbanhub\.\([^.=]*\)=endpoint$/\1/p'); do
+		[ "$(uci -q get vbanhub.$sec.host | tr A-Z a-z)" = "$(echo "$host" | tr A-Z a-z)" ] || continue
+		[ "$(uci -q get vbanhub.$sec.ip)" = "$ip" ] && continue
+		uci set vbanhub.$sec.ip="$ip"
+		n=$((n + 1))
+	done
+	[ "$n" -gt 0 ] || return 0
+	uci commit vbanhub
+	logger -t vbanhub "$host is now at $ip: routes follow it"
+	pidof vbanhub >/dev/null && reload_service
+	return 0
+}
+
 gen_route() {
 	local from to sip sstream dip dport dstream en gain mute scert dcert
 	config_get_bool en "$1" enabled 1
@@ -36,10 +79,10 @@ gen_route() {
 	config_get from "$1" from
 	config_get to "$1" to
 	[ -n "$from" ] && [ -n "$to" ] || return 0
-	# No wildcard source IP: a route is always bound to a transmitter IP.
-	config_get sip "$from" ip
+	# No wildcard source IP: a route is always bound to a transmitter IP (or its host name's lease).
+	sip="$(ep_ip "$from")"
 	config_get sstream "$from" stream
-	config_get dip "$to" ip
+	dip="$(ep_ip "$to")"
 	config_get dport "$to" port 6980
 	config_get dstream "$to" stream
 	# Secure VBAN: an endpoint with a certificate name is matched by that certificate (the
@@ -97,7 +140,7 @@ gen_mix() {
 	config_get_bool mix "$1" mix 0
 	config_get cert "$1" cert
 	[ "$role" = rx ] && [ "$mix" = 1 ] && [ -z "$cert" ] || return 0
-	config_get ip "$1" ip
+	ip="$(ep_ip "$1")"
 	config_get port "$1" port 6980
 	config_get stream "$1" stream
 	tab="$(printf '\t')"; nl="

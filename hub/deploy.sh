@@ -21,6 +21,7 @@ scp -O build/vbanhub-aarch64 "$HOST":/usr/sbin/vbanhub.new   # moved into place 
 ssh "$HOST" 'mkdir -p /lib/bpf /lib/upgrade/keep.d' && scp -O build/vbanhub.bpf.o "$HOST":/lib/bpf/vbanhub.o
 scp -O package/vbanhub/files/vbanhub.keep "$HOST":/lib/upgrade/keep.d/vbanhub
 scp -O package/vbanhub/files/vbanhub.init "$HOST":/etc/init.d/vbanhub
+ssh "$HOST" 'mkdir -p /etc/hotplug.d/dhcp' && scp -O package/vbanhub/files/vbanhub.hotplug-dhcp "$HOST":/etc/hotplug.d/dhcp/50-vbanhub
 ssh "$HOST" '[ -f /etc/config/vbanhub ]' || scp -O package/vbanhub/files/vbanhub.config "$HOST":/etc/config/vbanhub
 ssh "$HOST" 'mkdir -p /www/luci-static/resources/view/vbanhub'
 scp -O $P/root/usr/share/luci/menu.d/luci-app-vbanhub.json "$HOST":/usr/share/luci/menu.d/
